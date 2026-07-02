@@ -57,6 +57,34 @@ struct KioskScreensaverSettingsView: View {
             }
 
             Section {
+                Toggle(isOn: screensaver.wakeOnEntityEnabled) {
+                    KioskRow.label("Wake on entity state", icon: .motionSensorIcon)
+                }
+                if screensaver.wrappedValue.wakeOnEntityEnabled {
+                    TextField("Entity ID (e.g. binary_sensor.flur_bewegung)", text: screensaver.wakeOnEntityId)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Wake states (comma separated)", text: wakeStatesText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Stepper(value: screensaver.wakeOnEntityDelaySeconds, in: 0 ... 600, step: 5) {
+                        KioskRow.label(
+                            "Wake delay: \(Int(screensaver.wrappedValue.wakeOnEntityDelaySeconds))s",
+                            icon: .timerSandIcon
+                        )
+                    }
+                }
+            } header: {
+                Text(verbatim: "Presence")
+            } footer: {
+                if screensaver.wrappedValue.wakeOnEntityEnabled {
+                    Text(verbatim: "The display wakes and stays on while this entity is in one of the listed states, and resumes the timer when it leaves them. Wake delay keeps the display on for that many seconds after the entity goes inactive before the screensaver returns (0 = immediately). Uses the kiosk dashboard's server.")
+                } else {
+                    Text(verbatim: "The display wakes and stays on while this entity is in one of the listed states, and resumes the timer when it leaves them. Uses the kiosk dashboard's server.")
+                }
+            }
+
+            Section {
                 Button {
                     showPreview = true
                 } label: {
@@ -69,6 +97,18 @@ struct KioskScreensaverSettingsView: View {
                 showPreview = false
             }
         }
+    }
+
+    private var wakeStatesText: Binding<String> {
+        Binding(
+            get: { screensaver.wrappedValue.wakeOnEntityStates.joined(separator: ", ") },
+            set: { newValue in
+                screensaver.wrappedValue.wakeOnEntityStates = newValue
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+            }
+        )
     }
 }
 

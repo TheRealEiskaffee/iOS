@@ -99,6 +99,15 @@ public struct KioskScreensaverSettings: Codable, Equatable {
     public var dateFontWeight: Double
     public var clockFontSize: Double
     public var dateFontSize: Double
+    // Wake-on-entity: when enabled, a change of the chosen entity into one of
+    // `wakeOnEntityStates` dismisses the screensaver and holds the display awake
+    // for as long as the entity stays in an active state (presence semantics).
+    public var wakeOnEntityEnabled: Bool
+    public var wakeOnEntityId: String
+    public var wakeOnEntityStates: [String]
+    // Linger time (in seconds) the display stays on after the wake entity goes inactive
+    // before the normal idle countdown resumes. `0` returns to the idle countdown immediately.
+    public var wakeOnEntityDelaySeconds: Double
 
     public init(
         enabled: Bool = false,
@@ -112,7 +121,11 @@ public struct KioskScreensaverSettings: Codable, Equatable {
         clockFontWeight: Double = 0.15,
         dateFontWeight: Double = 0.4,
         clockFontSize: Double = 0.5,
-        dateFontSize: Double = 0.5
+        dateFontSize: Double = 0.5,
+        wakeOnEntityEnabled: Bool = false,
+        wakeOnEntityId: String = "",
+        wakeOnEntityStates: [String] = ["on"],
+        wakeOnEntityDelaySeconds: Double = 0
     ) {
         self.enabled = enabled
         self.mode = mode
@@ -126,6 +139,10 @@ public struct KioskScreensaverSettings: Codable, Equatable {
         self.dateFontWeight = dateFontWeight
         self.clockFontSize = clockFontSize
         self.dateFontSize = dateFontSize
+        self.wakeOnEntityEnabled = wakeOnEntityEnabled
+        self.wakeOnEntityId = wakeOnEntityId
+        self.wakeOnEntityStates = wakeOnEntityStates
+        self.wakeOnEntityDelaySeconds = wakeOnEntityDelaySeconds
     }
 
     public init(from decoder: Decoder) throws {
@@ -151,6 +168,13 @@ public struct KioskScreensaverSettings: Codable, Equatable {
             self.clockFontSize = legacyStyle?.legacyNormalizedFontSize ?? 0.5
         }
         self.dateFontSize = try container.decodeIfPresent(Double.self, forKey: .dateFontSize) ?? 0.5
+        self.wakeOnEntityEnabled = try container.decodeIfPresent(Bool.self, forKey: .wakeOnEntityEnabled) ?? false
+        self.wakeOnEntityId = try container.decodeIfPresent(String.self, forKey: .wakeOnEntityId) ?? ""
+        self.wakeOnEntityStates = try container.decodeIfPresent([String].self, forKey: .wakeOnEntityStates) ?? ["on"]
+        self.wakeOnEntityDelaySeconds = try container.decodeIfPresent(
+            Double.self,
+            forKey: .wakeOnEntityDelaySeconds
+        ) ?? 0
     }
 
     private enum LegacyCodingKeys: String, CodingKey {

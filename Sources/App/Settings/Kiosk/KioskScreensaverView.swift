@@ -1,4 +1,5 @@
 import Combine
+import HAKit
 import Shared
 import SwiftUI
 import UIKit
@@ -151,6 +152,12 @@ final class KioskScreensaverController: ObservableObject {
     private var idleTimer: Timer?
     private var cancellables = Set<AnyCancellable>()
 
+    // Wake-on-entity
+    private var entitySubscription: HACancellable?
+    private var entityHoldsAwake = false
+    private var wakeEntityKey: String?
+    private var wakeDelayTimer: Timer?
+
     init() {
         Current.kiosk.settingsPublisher
             .receive(on: DispatchQueue.main)
@@ -161,6 +168,7 @@ final class KioskScreensaverController: ObservableObject {
             .sink { [weak self] _ in
                 self?.restartIdleTimer()
                 self?.updateBrightness()
+                self?.updateEntitySubscription(Current.kiosk.settings)
             }
             .store(in: &cancellables)
         NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
@@ -191,11 +199,16 @@ final class KioskScreensaverController: ObservableObject {
 
     deinit {
         idleTimer?.invalidate()
+        wakeDelayTimer?.invalidate()
+        entitySubscription?.cancel()
         restoreBrightness()
     }
 
     func recordActivity() {
         guard !isActive else { return }
+        // Manual interaction takes precedence over a pending wake-entity linger.
+        wakeDelayTimer?.invalidate()
+        wakeDelayTimer = nil
         restartIdleTimer()
     }
 
@@ -208,6 +221,9 @@ final class KioskScreensaverController: ObservableObject {
     }
 
     func wake() {
+        // Manual interaction takes precedence over a pending wake-entity linger.
+        wakeDelayTimer?.invalidate()
+        wakeDelayTimer = nil
         isActive = false
         updateBrightness()
         restartIdleTimer()
@@ -219,19 +235,109 @@ final class KioskScreensaverController: ObservableObject {
         if !isEnabled {
             isActive = false
         }
+        updateEntitySubscription(settings)
         restartIdleTimer()
         updateBrightness()
+    }
+
+    // MARK: - Wake on entity
+
+    private func updateEntitySubscription(_ settings: KioskSettings) {
+        let screensaver = settings.screensaver
+        let entityId = screensaver.wakeOnEntityId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = "\(settings.serverId ?? "")|\(entityId)"
+
+        let shouldSubscribe = isEnabled
+            && screensaver.wakeOnEntityEnabled
+            && !entityId.isEmpty
+            && settings.serverId != nil
+
+        guard shouldSubscribe else {
+            entitySubscription?.cancel()
+            entitySubscription = nil
+            wakeEntityKey = nil
+            // Cancel any pending linger and release the presence hold so the normal idle timer can resume.
+            wakeDelayTimer?.invalidate()
+            wakeDelayTimer = nil
+            entityHoldsAwake = false
+            return
+        }
+
+        // Avoid tearing down and re-establishing the same subscription on every settings touch.
+        guard key != wakeEntityKey || entitySubscription == nil else { return }
+
+        entitySubscription?.cancel()
+        entitySubscription = nil
+        wakeEntityKey = key
+
+        guard
+            let serverId = settings.serverId,
+            let server = Current.servers.all.first(where: { $0.identifier.rawValue == serverId }),
+            let api = Current.api(for: server)
+        else {
+            Current.Log.error("Kiosk wake-on-entity: no API for server \(settings.serverId ?? "nil")")
+            return
+        }
+
+        let wakeStates = Set(screensaver.wakeOnEntityStates.map { $0.lowercased() })
+
+        var filter: [String: Any] = [:]
+        if server.info.version > .canSubscribeEntitiesChangesWithFilter {
+            filter = ["include": ["entities": [entityId]]]
+        }
+
+        api.connectWebSocketIfNeeded()
+        entitySubscription = api.connection.caches.states(filter).subscribe { [weak self] _, states in
+            guard let self else { return }
+            guard let entity = states.all.first(where: { $0.entityId == entityId }) else { return }
+            let active = wakeStates.contains(entity.state.lowercased())
+            DispatchQueue.main.async {
+                self.handleWakeEntity(active: active)
+            }
+        }
+    }
+
+    private func handleWakeEntity(active: Bool) {
+        guard isEnabled else { return }
+        guard active != entityHoldsAwake else { return }
+        entityHoldsAwake = active
+        if active {
+            // Presence detected: dismiss the screensaver and pin the display awake.
+            // A new presence event cancels any pending return.
+            wakeDelayTimer?.invalidate()
+            wakeDelayTimer = nil
+            isActive = false
+            idleTimer?.invalidate()
+            idleTimer = nil
+            updateBrightness()
+        } else {
+            // Presence ended: optionally linger before resuming the normal inactivity countdown.
+            let delay = screensaver.wakeOnEntityDelaySeconds
+            guard delay > 0 else {
+                restartIdleTimer()
+                return
+            }
+            wakeDelayTimer?.invalidate()
+            wakeDelayTimer = Timer.scheduledTimer(
+                withTimeInterval: delay,
+                repeats: false
+            ) { [weak self] _ in
+                guard let self, !entityHoldsAwake else { return }
+                wakeDelayTimer = nil
+                restartIdleTimer()
+            }
+        }
     }
 
     private func restartIdleTimer() {
         idleTimer?.invalidate()
         idleTimer = nil
-        guard isEnabled, !isActive, let interval = screensaver.timeToStart.timeInterval else { return }
+        guard isEnabled, !isActive, !entityHoldsAwake, let interval = screensaver.timeToStart.timeInterval else { return }
         idleTimer = Timer.scheduledTimer(
             withTimeInterval: interval,
             repeats: false
         ) { [weak self] _ in
-            guard let self, isEnabled else { return }
+            guard let self, isEnabled, !entityHoldsAwake else { return }
             isActive = true
             updateBrightness()
         }
